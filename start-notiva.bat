@@ -2,6 +2,12 @@
 title Notiva Convert - Launcher
 cd /d "%~dp0"
 
+if not exist "%USERPROFILE%\Desktop\Notiva Convert.lnk" (
+    if exist "%~dp0notiva.ico" (
+        powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut('%USERPROFILE%\Desktop\Notiva Convert.lnk'); $s.TargetPath = '%~dp0start-notiva.bat'; $s.WorkingDirectory = '%~dp0'; $s.IconLocation = '%~dp0notiva.ico'; $s.Save()" >nul 2>&1
+    )
+)
+
 where pnpm >nul 2>&1
 if errorlevel 1 (
     echo Installing pnpm...
@@ -30,13 +36,14 @@ if not exist "backend\.env" (
     )
 )
 
-echo Starting Notiva Convert Backend...
-start "Notiva Backend" cmd /k "pnpm --filter backend dev"
+echo Freeing ports 3000 and 3001 if in use...
+taskkill /F /IM node.exe >nul 2>&1
 
-echo Starting Notiva Convert Frontend...
-start "Notiva Frontend" cmd /k "pnpm --filter frontend dev"
+echo Starting Notiva Convert (Backend + Frontend)...
+start "Notiva Convert" cmd /k "pnpm dev"
 
-timeout /t 4 /nobreak >nul
-start http://localhost:5173
+echo Waiting for server on http://localhost:3000 ...
+powershell -NoProfile -Command "for ($i=0; $i -lt 30; $i++) { try { $r = Invoke-WebRequest -Uri 'http://localhost:3000' -UseBasicParsing -TimeoutSec 2; if ($r.StatusCode -eq 200) { break } } catch {}; Start-Sleep -Seconds 1 }"
+start http://localhost:3000
 
-echo Both servers are running. Close the terminal windows to stop them.
+echo Notiva Convert is starting. Close the terminal window to stop it.

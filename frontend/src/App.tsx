@@ -564,7 +564,7 @@ function App() {
                   <Button className="mt-6 min-w-[160px]" onClick={() => inputRef.current?.click()}>
                     Browse files <ArrowRight size={16} />
                   </Button>
-                  <p className="mt-4 text-[11px] text-slate-400">Up to 10 files Â· Any format</p>
+                  <p className="mt-4 text-[11px] text-slate-400">Up to 10 files · Any format</p>
                 </>
               ) : (
                 <div className="w-full max-w-sm">
@@ -702,12 +702,12 @@ function App() {
                   mr.start(); recordingStartedAt.current = Date.now(); setRecordingSeconds(0); setRecording(true);
                 } catch (e) { setError(e instanceof Error ? e.message : "Microphone unavailable"); }
               }}>{recording ? "Recording..." : voiceLang === "km" ? "Record Khmer" : "Record"}</Button>
-              {recording && <><span role="status" className="text-sm font-medium text-rose-600">â— Recording {Math.floor(recordingSeconds / 60)}:{String(recordingSeconds % 60).padStart(2, "0")}</span><Button variant="secondary" onClick={()=>{setRecording(false);recorder.current?.stop();}}>Stop & transcribe</Button><Button variant="secondary" onClick={()=>{cancelRecording.current=true;setRecording(false);recorder.current?.stop();}}>Cancel recording</Button></>}
+              {recording && <><span role="status" className="text-sm font-medium text-rose-600">● Recording {Math.floor(recordingSeconds / 60)}:{String(recordingSeconds % 60).padStart(2, "0")}</span><Button variant="secondary" onClick={()=>{setRecording(false);recorder.current?.stop();}}>Stop & transcribe</Button><Button variant="secondary" onClick={()=>{cancelRecording.current=true;setRecording(false);recorder.current?.stop();}}>Cancel recording</Button></>}
             </div>{sttBusy && <p className="mt-3 text-sm font-medium text-brand" role="status">{uploadPercent < 100 ? `Uploading audio: ${uploadPercent}%` : "Upload complete. Transcribing audio; long recordings can take several minutes."}</p>}{error && retryAudio.current && !sttBusy && <Button variant="secondary" size="sm" className="mt-2" onClick={()=>void transcribe(retryAudio.current ?? undefined)}>Retry transcription</Button>}{result && !result.startsWith("blob:") && <><textarea value={result} onChange={e=>setResult(e.target.value)} className="mt-4 min-h-32 w-full rounded-xl border p-3"/><div className="mt-2 flex flex-wrap gap-2"><Button variant="secondary" size="sm" className={`transition ${copied ? "border-emerald-500 bg-emerald-500/15 text-emerald-500" : ""}`} onClick={()=>{void navigator.clipboard.writeText(result); setCopied(true); setTimeout(()=>setCopied(false), 2000);}}>{copied ? <><Check size={14} /> Copied</> : "Copy text"}</Button><Button variant="secondary" size="sm" onClick={() => { setError(""); void downloadTranscriptionPdf(result).catch((e: unknown) => setError(e instanceof Error ? e.message : "Could not download the PDF.")); }}>Download PDF</Button></div></>}
           </Card>
           <Card className="min-w-0 p-6"><p className="section-kicker">VOICE TOOLS</p><h2 className="mt-2 text-xl font-bold">Text to Speech</h2>
             <textarea value={voiceText} onChange={e=>setVoiceText(e.target.value)} placeholder="Type or paste text to speak…" className="mt-4 min-h-32 w-full rounded-xl border p-3"/>
-            <div className="mt-3 flex flex-wrap items-center gap-3"><select value={ttsLang} onChange={e=>setTtsLang(e.target.value)} className="rounded-lg border px-3 py-2"><option value="km">Khmer Â· km-KH</option><option value="en">English</option></select><Button disabled={!voiceText.trim() || ttsBusy} onClick={()=>void synthesize()}>{ttsBusy?"Generatingâ€¦":"Generate Voice"}</Button></div>
+            <div className="mt-3 flex flex-wrap items-center gap-3"><select value={ttsLang} onChange={e=>setTtsLang(e.target.value)} className="rounded-lg border px-3 py-2"><option value="km">Khmer · km-KH</option><option value="en">English</option></select><Button disabled={!voiceText.trim() || ttsBusy} onClick={()=>void synthesize()}>{ttsBusy?"Generatingâ€¦":"Generate Voice"}</Button></div>
             {audioUrl && <div className="mt-4"><audio controls src={audioUrl} /><a className="ml-3 text-sm font-semibold text-brand" href={audioUrl} download="voice.wav">Download</a></div>}
           </Card>
           {error && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700 lg:col-span-2">{error}</p>}
@@ -825,7 +825,7 @@ function App() {
           <a href="#home" className="flex items-center gap-2 font-bold text-slate-600">
             <img src="/notiva-logo.png" alt="Notiva Convert" className="size-6 rounded-md object-contain" />
             <span className="font-khmer">ស្នាមចារ</span> <span className="text-brand">Notiva Convert</span>
-            <span className="ml-1 font-normal text-slate-400">© 2026 VstechGroup · Created by Mr.Samnang</span>
+            <span className="ml-1 font-normal text-slate-400">Powered by vstechgroup, CO.LTD</span>
           </a>
           <div className="flex items-center gap-5">
             <a href="/stats" className="hover:text-brand">Usage stats</a>

@@ -360,3 +360,23 @@ a {
 .font-khmer {
   font-family: "Kantumruy Pro", "Noto Sans Khmer", sans-serif;
 }
+
+/* Modern SaaS UI Polish */
+.notiva-card,
+.upload-card {
+  transition: transform 200ms ease, box-shadow 200ms ease, border-color 200ms ease;
+}
+
+.notiva-card:hover,
+.upload-card:hover {
+  box-shadow: 0 20px 45px -15px rgba(124, 58, 237, 0.14), 0 8px 20px -8px rgba(15, 23, 42, 0.08);
+}
+
+button,
+a {
+  transition: all 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+button:active:not(:disabled) {
+  transform: scale(0.98);
+}
