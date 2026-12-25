@@ -17,9 +17,8 @@ const PYTHON = resolvePython(import.meta.url);
 const TTS_SCRIPT = path.resolve(process.cwd(), "scripts", "tts.py");
 const ROUTE_DIR = path.dirname(fileURLToPath(import.meta.url));
 const STT_WORKER_SCRIPT = path.resolve(ROUTE_DIR, "../../scripts/stt_worker.py");
-// Local CPU transcription can take several minutes on Render's free instance,
-// especially when the Python worker has to load Whisper after a cold start.
-const STT_TIMEOUT_MS = 600_000;
+// Long recordings are processed in bounded chunks by the persistent worker.
+const STT_TIMEOUT_MS = 2_700_000;
 
 const VOICES = [
   { id: "en-US-AriaNeural", name: "Aria (English US)", language: "en", locale: "en-US" },
@@ -64,17 +63,18 @@ async function checkPythonModule(mod: string): Promise<boolean> {
 
 const voiceRoutes: FastifyPluginAsync = async (app) => {
   const sttWorker = new LocalSttWorker(PYTHON, STT_WORKER_SCRIPT, app.log);
+  let dependencyHealth: Promise<[boolean, boolean]> | undefined;
   app.addHook("onClose", async () => sttWorker.close());
+  void sttWorker.initialize().catch((err: unknown) => app.log.error({ err }, "Local STT worker initialization failed"));
 
   app.get("/api/voice/health", async () => {
-    const [whisperInstalled, edgeTtsInstalled] = await Promise.all([
-      checkPythonModule("faster_whisper"),
-      checkPythonModule("edge_tts"),
-    ]);
+    dependencyHealth ??= Promise.all([checkPythonModule("faster_whisper"), checkPythonModule("edge_tts")]);
+    const [whisperInstalled, edgeTtsInstalled] = await dependencyHealth;
 
     return {
       whisperInstalled,
       whisperModelAvailable: whisperInstalled,
+      modelState: sttWorker.status,
       ffmpegAvailable: whisperInstalled,
       englishSttAvailable: whisperInstalled,
       khmerSttAvailable: whisperInstalled,
@@ -87,6 +87,7 @@ const voiceRoutes: FastifyPluginAsync = async (app) => {
     languages: [
       { code: "km", locale: "km-KH", name: "Khmer", stt: true, tts: true },
       { code: "en", locale: "en-US", name: "English", stt: true, tts: true },
+      { code: "zh", locale: "zh-CN", name: "Chinese", stt: true, tts: false },
     ],
   }));
 
@@ -100,7 +101,7 @@ const voiceRoutes: FastifyPluginAsync = async (app) => {
       return reply.code(400).send({ error: "Audio upload is required" });
     }
     const lang = String(request.headers["x-voice-language"] ?? "auto");
-    if (!["km", "en", "auto"].includes(lang)) {
+    if (!["km", "en", "zh", "auto"].includes(lang)) {
       return reply.code(400).send({ error: "Unsupported language" });
     }
 
@@ -115,17 +116,14 @@ const voiceRoutes: FastifyPluginAsync = async (app) => {
     const processStartedAt = Date.now();
     try {
       await writeFile(audioPath, audioBuffer);
+      app.log.info({ durationMs: Date.now() - processStartedAt, audioBytes: audioBuffer.length }, "STT audio staged");
       const result = await withPythonTask(async () => {
-        try {
-          return await sttWorker.transcribe(audioPath, lang, STT_TIMEOUT_MS);
-        } finally {
-          await sttWorker.close();
-        }
+        return await sttWorker.transcribe(audioPath, lang, STT_TIMEOUT_MS);
       });
-      app.log.info({ durationMs: Date.now() - processStartedAt, language: lang, detectedLanguage: result.language, audioDurationSeconds: result.duration }, "Local STT request completed");
+      app.log.info({ step: "total_request", durationMs: Date.now() - processStartedAt, language: lang, detectedLanguage: result.language, audioDurationSeconds: result.duration, audioBytes: audioBuffer.length }, "Local STT request completed");
       return { text: result.text, language: result.language || lang };
     } catch (err) {
-      app.log.error({ err, durationMs: Date.now() - processStartedAt, language: lang }, "STT failed");
+      app.log.error({ err, step: "total_request", durationMs: Date.now() - processStartedAt, language: lang, audioBytes: audioBuffer.length }, "STT failed");
       const timedOut = err instanceof Error && /timed out|SIGTERM|killed/i.test(err.message);
       return reply.code(timedOut ? 504 : 500).send({
         error: timedOut

@@ -5,6 +5,11 @@ type Transcription = { text: string; language: string; duration: number };
 type WorkerMessage = {
   type?: "ready" | "startup_error";
   id?: number;
+  model?: string;
+  cache?: "hit" | "miss";
+  device?: string;
+  computeType?: string;
+  initializedMs?: number;
   text?: string;
   language?: string;
   duration?: number;
@@ -27,12 +32,22 @@ export class LocalSttWorker {
   private nextId = 1;
   private queue: Promise<void> = Promise.resolve();
   private readonly pending = new Map<number, PendingRequest>();
+  private state: "not_started" | "starting" | "ready" | "failed" | "stopped" = "not_started";
+  private workerStartedAt = 0;
 
   constructor(
     private readonly python: string,
     private readonly script: string,
     private readonly logger: FastifyBaseLogger,
   ) {}
+
+  get status(): string {
+    return this.state;
+  }
+
+  initialize(): Promise<void> {
+    return this.start();
+  }
 
   transcribe(audioPath: string, language: string, timeoutMs: number): Promise<Transcription> {
     const enqueuedAt = Date.now();
@@ -50,6 +65,7 @@ export class LocalSttWorker {
     const child = this.child;
     if (!child) return;
     this.stopping = true;
+    this.state = "stopped";
     await new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
         child.kill();
@@ -67,7 +83,12 @@ export class LocalSttWorker {
   private start(): Promise<void> {
     if (this.startPromise) return this.startPromise;
 
-    const child = spawn(this.python, [this.script], { stdio: ["pipe", "pipe", "pipe"] });
+    this.workerStartedAt = Date.now();
+    this.state = "starting";
+    const child = spawn(this.python, [this.script], {
+      stdio: ["pipe", "pipe", "pipe"],
+      env: { ...process.env, PYTHONIOENCODING: "utf-8:strict", PYTHONUTF8: "1" },
+    });
     this.child = child;
     this.stdoutBuffer = "";
     this.startPromise = new Promise<void>((resolve, reject) => {
@@ -104,12 +125,17 @@ export class LocalSttWorker {
       message = JSON.parse(line) as WorkerMessage;
     } catch {
       this.logger.error({ pythonStdout: line.slice(0, 500) }, "Invalid response from local STT worker");
+      const child = this.child;
+      this.fail(new Error("Local STT worker returned malformed JSON."));
+      child?.kill();
       return;
     }
 
     if (message.type === "ready") {
       if (this.startupTimer) clearTimeout(this.startupTimer);
       this.startupTimer = undefined;
+      this.state = "ready";
+      this.logger.info({ step: "worker_start", durationMs: Date.now() - this.workerStartedAt, model: message.model, cache: message.cache, modelInitializedMs: message.initializedMs }, "Local STT worker ready");
       this.resolveStart?.();
       this.resolveStart = undefined;
       this.rejectStart = undefined;
@@ -137,8 +163,9 @@ export class LocalSttWorker {
     const id = this.nextId++;
     return new Promise<Transcription>((resolve, reject) => {
       const timeout = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error("Local speech transcription timed out."));
+        const error = new Error("Local speech transcription timed out; the worker was restarted for the next request.");
+        this.fail(error);
+        child.kill();
       }, timeoutMs);
       this.pending.set(id, { resolve, reject, timeout });
       child.stdin.write(`${JSON.stringify({ id, audioPath, language })}\n`, (error) => {
@@ -165,6 +192,9 @@ export class LocalSttWorker {
     this.pending.clear();
     this.child = undefined;
     this.startPromise = undefined;
-    if (!this.stopping) this.logger.error({ err: error }, "Local STT worker failed");
+    if (!this.stopping) {
+      this.state = "failed";
+      this.logger.error({ err: error }, "Local STT worker failed");
+    }
   }
 }

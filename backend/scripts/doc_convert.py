@@ -1,10 +1,13 @@
 import csv
+import io
 import os
 import sys
 import fitz  # PyMuPDF
 from docx import Document
 from openpyxl import Workbook, load_workbook
 from pdf2docx import Converter
+from pptx import Presentation
+from pptx.util import Inches
 from pypdf import PdfReader
 
 
@@ -142,6 +145,58 @@ def csv_to_xlsx(input_path: str, output_path: str) -> None:
     wb.save(output_path)
 
 
+def pdf_to_pptx(input_path: str, output_path: str) -> None:
+    doc = fitz.open(input_path)
+    prs = Presentation()
+    blank_layout = prs.slide_layouts[6]
+    for page in doc:
+        rect = page.rect
+        prs.slide_width = Inches(rect.width / 72.0)
+        prs.slide_height = Inches(rect.height / 72.0)
+        pix = page.get_pixmap(dpi=150)
+        img_stream = io.BytesIO(pix.tobytes("png"))
+        slide = prs.slides.add_slide(blank_layout)
+        slide.shapes.add_picture(img_stream, 0, 0, width=prs.slide_width, height=prs.slide_height)
+    prs.save(output_path)
+    doc.close()
+
+
+def pptx_to_pdf(input_path: str, output_path: str) -> None:
+    prs = Presentation(input_path)
+    doc = fitz.open()
+    for slide in prs.slides:
+        page = doc.new_page(width=792, height=612)
+        y = 50
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                for para in shape.text_frame.paragraphs:
+                    text = para.text.strip()
+                    if not text:
+                        continue
+                    if y > 560:
+                        break
+                    page.insert_text((45, y), text[:110], fontsize=12)
+                    y += 18
+    if len(doc) == 0:
+        doc.new_page(width=792, height=612)
+    doc.save(output_path)
+    doc.close()
+
+
+def pptx_to_txt(input_path: str, output_path: str) -> None:
+    prs = Presentation(input_path)
+    lines = []
+    for idx, slide in enumerate(prs.slides, start=1):
+        lines.append(f"--- Slide {idx} ---")
+        for shape in slide.shapes:
+            if shape.has_text_frame:
+                for para in shape.text_frame.paragraphs:
+                    if para.text.strip():
+                        lines.append(para.text.strip())
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+
+
 def main() -> None:
     if len(sys.argv) < 4:
         print("Usage: doc_convert.py <input_path> <output_path> <target_ext>", file=sys.stderr)
@@ -176,6 +231,12 @@ def main() -> None:
         text_to_docx(input_path, output_path)
     elif src_ext == "csv" and target_ext == "xlsx":
         csv_to_xlsx(input_path, output_path)
+    elif src_ext == "pdf" and target_ext == "pptx":
+        pdf_to_pptx(input_path, output_path)
+    elif src_ext == "pptx" and target_ext == "pdf":
+        pptx_to_pdf(input_path, output_path)
+    elif src_ext == "pptx" and target_ext == "txt":
+        pptx_to_txt(input_path, output_path)
     else:
         print(f"Unsupported document conversion: {src_ext} -> {target_ext}", file=sys.stderr)
         sys.exit(2)

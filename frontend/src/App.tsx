@@ -172,7 +172,7 @@ async function downloadTranscriptionPdf(text: string) {
   });
   const xrefOffset = byteLength;
   addText(`xref\n0 ${offsets.length}\n0000000000 65535 f \n${offsets.slice(1).map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`).join("")}trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`);
-  const pdfBlob = new Blob(chunks, { type: "application/pdf" });
+  const pdfBlob = new Blob(chunks.map((chunk) => chunk.slice().buffer as ArrayBuffer), { type: "application/pdf" });
   const url = URL.createObjectURL(pdfBlob);
   const link = document.createElement("a");
   link.href = url;
@@ -196,8 +196,11 @@ function App() {
   const [error, setError] = useState("");
   const [voiceText, setVoiceText] = useState("");
   const [voiceLang, setVoiceLang] = useState("en");
+  const [ttsLang, setTtsLang] = useState("en");
   const [audioUrl, setAudioUrl] = useState("");
   const [recording, setRecording] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [uploadPercent, setUploadPercent] = useState(0);
   const [copied, setCopied] = useState(false);
   const [legalModal, setLegalModal] = useState<"privacy" | "terms" | null>(null);
   const [activePage, setActivePage] = useState<"converter" | "background" | "voice" | "stats">(() => window.location.pathname === "/stats" ? "stats" : "converter");
@@ -218,6 +221,15 @@ function App() {
   });
   const recorder = useRef<MediaRecorder | null>(null);
   const recorded = useRef<Blob[]>([]);
+  const recordingStartedAt = useRef(0);
+  const retryAudio = useRef<Blob | File | null>(null);
+  const cancelRecording = useRef(false);
+
+  useEffect(() => {
+    if (!recording) return;
+    const timer = window.setInterval(() => setRecordingSeconds(Math.floor((Date.now() - recordingStartedAt.current) / 1000)), 500);
+    return () => window.clearInterval(timer);
+  }, [recording]);
 
   useEffect(() => {
     localStorage.setItem("notiva_theme", theme);
@@ -263,32 +275,38 @@ function App() {
   const transcribe = async (audio?: Blob) => {
     const file = files[0];
     if (!audio && !file) return;
+    const input = audio ?? file!;
+    retryAudio.current = input;
     setSttBusy(true); setError(""); setResult("");
     try {
       const form = new FormData();
-      form.append("file", audio ? new File([audio], "recording.webm", { type: audio.type }) : file!);
+      form.append("file", input instanceof File ? input : new File([input], "recording.webm", { type: input.type }));
       form.append("language", voiceLang);
-      // Multipart body parser receives language from this header.
-      const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 610_000);
-      try {
-        const response = await fetch(apiUrl("/api/voice/transcribe"), { method: "POST", headers: { "x-voice-language": voiceLang }, body: form, signal: controller.signal });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.error ?? "Transcription failed");
-        setResult(data.text);
-      } catch (e) {
-        if (e instanceof DOMException && e.name === "AbortError") throw new Error("Transcription timed out. Please try a shorter recording.");
-        throw e;
-      } finally {
-        window.clearTimeout(timeoutId);
-      }
+      const data = await new Promise<{ text: string }>((resolve, reject) => {
+        const request = new XMLHttpRequest();
+        request.open("POST", apiUrl("/api/voice/transcribe"));
+        request.timeout = 2_700_000;
+        request.setRequestHeader("x-voice-language", voiceLang);
+        request.upload.onprogress = (event) => { if (event.lengthComputable) setUploadPercent(Math.round(event.loaded / event.total * 100)); };
+        request.onload = () => {
+          let body: { text?: string; error?: string } = {};
+          try { body = JSON.parse(request.responseText) as typeof body; } catch { /* handled below */ }
+          if (request.status >= 200 && request.status < 300 && typeof body.text === "string") resolve({ text: body.text });
+          else reject(new Error(body.error ?? `Transcription request failed (${request.status || "invalid response"}).`));
+        };
+        request.onerror = () => reject(new Error("Network error while uploading or transcribing. Your audio is kept so you can retry."));
+        request.ontimeout = () => reject(new Error("Transcription timed out. Your audio is kept so you can retry."));
+        request.onabort = () => reject(new Error("Transcription cancelled. Your audio is kept so you can retry."));
+        request.send(form);
+      });
+      setResult(data.text);
     } catch (e) { setError(e instanceof Error ? e.message : "Transcription failed"); }
-    finally { setSttBusy(false); }
+    finally { setSttBusy(false); setUploadPercent(0); }
   };
   const synthesize = async () => {
     setTtsBusy(true); setError(""); setAudioUrl("");
     try {
-      const response = await fetch(apiUrl("/api/voice/synthesize"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: voiceText, language: voiceLang, speed: 1 }) });
+      const response = await fetch(apiUrl("/api/voice/synthesize"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: voiceText, language: ttsLang, speed: 1 }) });
       if (!response.ok) { const data = await response.json(); throw new Error(data.error ?? "Voice generation failed"); }
       setAudioUrl(URL.createObjectURL(await response.blob()));
     } catch (e) { setError(e instanceof Error ? e.message : "Voice generation failed"); }
@@ -308,7 +326,7 @@ function App() {
     finally { setBusy(false); }
   };
 
-  const christmasEnabled = theme === "christmas";
+  const christmasEnabled = true;
   const themeClass =
     theme === "christmas"
       ? "theme-christmas-light"
@@ -442,12 +460,12 @@ function App() {
               ].map(([label, count]) => (
                 <Card key={String(label)} className="p-5">
                   <p className="text-sm font-medium text-slate-500">{label}</p>
-                  <p className="mt-3 text-3xl font-extrabold tabular-nums text-brand">{count === undefined ? "—" : Number(count).toLocaleString()}</p>
+                  <p className="mt-3 text-3xl font-extrabold tabular-nums text-brand">{count === undefined ? "â€”" : Number(count).toLocaleString()}</p>
                 </Card>
               ))}
             </div>
             <Card className="mt-5 p-5">
-              <p className="text-sm font-semibold text-ink">{usageStats ? `${usageStats.total.toLocaleString()} tool requests in total` : "Loading totals…"}</p>
+              <p className="text-sm font-semibold text-ink">{usageStats ? `${usageStats.total.toLocaleString()} tool requests in total` : "Loading totalsâ€¦"}</p>
               <p className="mt-1 text-xs text-slate-500">Counts are since the current backend process started ({usageStats ? new Date(usageStats.since).toLocaleString() : ""}). They reset when the backend restarts.</p>
             </Card>
             {error && <p role="alert" className="mt-4 rounded-xl bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
@@ -546,7 +564,7 @@ function App() {
                   <Button className="mt-6 min-w-[160px]" onClick={() => inputRef.current?.click()}>
                     Browse files <ArrowRight size={16} />
                   </Button>
-                  <p className="mt-4 text-[11px] text-slate-400">Up to 10 files · Any format</p>
+                  <p className="mt-4 text-[11px] text-slate-400">Up to 10 files Â· Any format</p>
                 </>
               ) : (
                 <div className="w-full max-w-sm">
@@ -592,7 +610,7 @@ function App() {
                       onChange={(e) => setOutputFormat(e.target.value)}
                       className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold uppercase text-slate-800 shadow-sm focus:border-brand focus:outline-none"
                     >
-                      {["pdf", "docx", "xlsx", "csv", "txt", "png", "jpg", "webp", "avif", "gif", "tiff"].map((format) => (
+                      {["pdf", "docx", "pptx", "xlsx", "csv", "txt", "png", "jpg", "webp", "avif", "gif", "tiff"].map((format) => (
                         <option key={format} value={format}>
                           {format.toUpperCase()}
                         </option>
@@ -601,7 +619,7 @@ function App() {
                   </label>
                   <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
                     <Button disabled={!files.length || busy} onClick={() => void convertFile()}>
-                      {busy ? "Converting…" : "Convert File"}
+                      {busy ? "Convertingâ€¦" : "Convert File"}
                     </Button>
                     {result.startsWith("blob:") && (
                       <a
@@ -649,9 +667,28 @@ function App() {
         {activePage === "voice" && (
           <section className="mx-auto grid max-w-7xl min-w-0 grid-cols-1 gap-5 px-5 py-12 sm:px-8 lg:grid-cols-2 lg:px-12" id="voice-tools">
           <Card className="min-w-0 p-6"><p className="section-kicker">VOICE TOOLS</p><h2 className="mt-2 text-xl font-bold">Speech to Text</h2>
-            <div className="mt-4 flex flex-wrap gap-3"><select aria-label="Recognition language" value={voiceLang} onChange={e=>setVoiceLang(e.target.value)} className="rounded-lg border px-3 py-2 text-xs font-medium"><option value="km">🇰🇭 Khmer</option><option value="en">🇬🇧 English</option><option value="auto">🌐 Auto Detect</option></select>
+            <div className="mt-4 flex flex-wrap gap-3"><select aria-label="Recognition language" value={voiceLang} onChange={e=>setVoiceLang(e.target.value)} className="rounded-lg border px-3 py-2 text-xs font-medium"><option value="en">English - en-US</option><option value="km">Khmer - km-KH</option><option value="zh">Chinese - zh-CN</option><option value="auto">Auto Detect</option></select>
               <Button disabled={!files.length || sttBusy || recording} onClick={()=>void transcribe()}>{sttBusy ? "Transcribing…" : "Transcribe file"}</Button>
               <Button variant="secondary" disabled={sttBusy || recording} onClick={async()=>{
+                const SR = (window as unknown as { SpeechRecognition?: new () => any; webkitSpeechRecognition?: new () => any }).SpeechRecognition
+                  ?? (window as unknown as { webkitSpeechRecognition?: new () => any }).webkitSpeechRecognition;
+                if (SR) {
+                  setError(""); setResult("");
+                  const rec = new SR();
+                  rec.lang = voiceLang === "en" ? "en-US" : voiceLang === "zh" ? "zh-CN" : "km-KH";
+                  rec.interimResults = true;
+                  rec.continuous = true;
+                  rec.onresult = (ev: any) => {
+                    const transcript = Array.from(ev.results).map((r: any) => r[0].transcript).join(" ");
+                    setResult(transcript);
+                  };
+                  rec.onerror = (ev: any) => { setRecording(false); setError(`Speech recognition error: ${ev.error}`); };
+                  rec.onend = () => setRecording(false);
+                  (recorder as unknown as { current: any }).current = { stop: () => rec.stop() };
+                  rec.start();
+                  setRecording(true);
+                  return;
+                }
                 if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") { setError("This browser cannot record audio. Try Chrome or Edge and allow microphone access."); return; }
                 try {
                   setError(""); setResult("");
@@ -660,16 +697,17 @@ function App() {
                   recorder.current = mr; recorded.current = [];
                   mr.ondataavailable = (event) => { if (event.data.size) recorded.current.push(event.data); };
                   mr.onerror = () => { stream.getTracks().forEach((track) => track.stop()); setRecording(false); setError("Audio recording failed. Please try again."); };
-                  mr.onstop = () => { stream.getTracks().forEach((track) => track.stop()); void transcribe(new Blob(recorded.current, { type: mr.mimeType || "audio/webm" })); };
-                  mr.start(); setRecording(true);
+                  cancelRecording.current = false;
+                  mr.onstop = () => { stream.getTracks().forEach((track) => track.stop()); if (!cancelRecording.current) void transcribe(new Blob(recorded.current, { type: mr.mimeType || "audio/webm" })); };
+                  mr.start(); recordingStartedAt.current = Date.now(); setRecordingSeconds(0); setRecording(true);
                 } catch (e) { setError(e instanceof Error ? e.message : "Microphone unavailable"); }
               }}>{recording ? "Recording..." : voiceLang === "km" ? "Record Khmer" : "Record"}</Button>
-              {recording && <Button variant="secondary" onClick={()=>{setRecording(false);recorder.current?.stop();}}>Stop & transcribe</Button>}
-            </div>{recording && <p className="mt-3 text-sm font-medium text-brand" role="status">Recording {voiceLang === "km" ? "Khmer" : "English"}. Tap “Stop &amp; transcribe” when you finish.</p>}{sttBusy && <p className="mt-3 text-sm font-medium text-brand" role="status">Transcribing {voiceLang === "km" ? "Khmer" : "English"}. This can take a little longer while the server starts.</p>}{result && !result.startsWith("blob:") && <><textarea value={result} onChange={e=>setResult(e.target.value)} className="mt-4 min-h-32 w-full rounded-xl border p-3"/><div className="mt-2 flex flex-wrap gap-2"><Button variant="secondary" size="sm" className={`transition ${copied ? "border-emerald-500 bg-emerald-500/15 text-emerald-500" : ""}`} onClick={()=>{void navigator.clipboard.writeText(result); setCopied(true); setTimeout(()=>setCopied(false), 2000);}}>{copied ? <><Check size={14} /> Copied</> : "Copy text"}</Button><Button variant="secondary" size="sm" onClick={() => { setError(""); void downloadTranscriptionPdf(result).catch((e: unknown) => setError(e instanceof Error ? e.message : "Could not download the PDF.")); }}>Download PDF</Button></div></>}
+              {recording && <><span role="status" className="text-sm font-medium text-rose-600">â— Recording {Math.floor(recordingSeconds / 60)}:{String(recordingSeconds % 60).padStart(2, "0")}</span><Button variant="secondary" onClick={()=>{setRecording(false);recorder.current?.stop();}}>Stop & transcribe</Button><Button variant="secondary" onClick={()=>{cancelRecording.current=true;setRecording(false);recorder.current?.stop();}}>Cancel recording</Button></>}
+            </div>{sttBusy && <p className="mt-3 text-sm font-medium text-brand" role="status">{uploadPercent < 100 ? `Uploading audio: ${uploadPercent}%` : "Upload complete. Transcribing audio; long recordings can take several minutes."}</p>}{error && retryAudio.current && !sttBusy && <Button variant="secondary" size="sm" className="mt-2" onClick={()=>void transcribe(retryAudio.current ?? undefined)}>Retry transcription</Button>}{result && !result.startsWith("blob:") && <><textarea value={result} onChange={e=>setResult(e.target.value)} className="mt-4 min-h-32 w-full rounded-xl border p-3"/><div className="mt-2 flex flex-wrap gap-2"><Button variant="secondary" size="sm" className={`transition ${copied ? "border-emerald-500 bg-emerald-500/15 text-emerald-500" : ""}`} onClick={()=>{void navigator.clipboard.writeText(result); setCopied(true); setTimeout(()=>setCopied(false), 2000);}}>{copied ? <><Check size={14} /> Copied</> : "Copy text"}</Button><Button variant="secondary" size="sm" onClick={() => { setError(""); void downloadTranscriptionPdf(result).catch((e: unknown) => setError(e instanceof Error ? e.message : "Could not download the PDF.")); }}>Download PDF</Button></div></>}
           </Card>
           <Card className="min-w-0 p-6"><p className="section-kicker">VOICE TOOLS</p><h2 className="mt-2 text-xl font-bold">Text to Speech</h2>
             <textarea value={voiceText} onChange={e=>setVoiceText(e.target.value)} placeholder="Type or paste text to speak…" className="mt-4 min-h-32 w-full rounded-xl border p-3"/>
-            <div className="mt-3 flex flex-wrap items-center gap-3"><select value={voiceLang} onChange={e=>setVoiceLang(e.target.value)} className="rounded-lg border px-3 py-2"><option value="km">Khmer · km-KH</option><option value="en">English</option></select><Button disabled={!voiceText.trim() || ttsBusy} onClick={()=>void synthesize()}>{ttsBusy?"Generating…":"Generate Voice"}</Button></div>
+            <div className="mt-3 flex flex-wrap items-center gap-3"><select value={ttsLang} onChange={e=>setTtsLang(e.target.value)} className="rounded-lg border px-3 py-2"><option value="km">Khmer Â· km-KH</option><option value="en">English</option></select><Button disabled={!voiceText.trim() || ttsBusy} onClick={()=>void synthesize()}>{ttsBusy?"Generatingâ€¦":"Generate Voice"}</Button></div>
             {audioUrl && <div className="mt-4"><audio controls src={audioUrl} /><a className="ml-3 text-sm font-semibold text-brand" href={audioUrl} download="voice.wav">Download</a></div>}
           </Card>
           {error && <p role="alert" className="rounded-xl bg-rose-50 p-3 text-sm text-rose-700 lg:col-span-2">{error}</p>}

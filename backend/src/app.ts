@@ -20,7 +20,9 @@ export async function buildApp(): Promise<FastifyInstance> {
   const isDev = env.NODE_ENV === "development";
 
   const app = Fastify({
-    bodyLimit: 22 * 1024 * 1024,
+    // Allows typical compressed recordings up to 30 minutes while keeping a
+    // firm cap on memory consumed by the multipart parser.
+    bodyLimit: 100 * 1024 * 1024,
     logger:
       env.NODE_ENV === "test"
         ? false
@@ -51,11 +53,11 @@ export async function buildApp(): Promise<FastifyInstance> {
   const allowedOrigins = env.CORS_ORIGIN.split(",").map((origin) => origin.trim());
   await app.register(cors, {
     origin: (origin, callback) => {
-      // Permit the production Vercel project and its preview deployments.
-      const isVercelDeployment = /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin ?? "");
-      callback(null, !origin || allowedOrigins.includes(origin) || isVercelDeployment);
+      callback(null, !origin || allowedOrigins.includes(origin));
     },
     credentials: true,
+    methods: ["GET", "POST", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Voice-Language"],
   });
 
   await app.register(rateLimit, {

@@ -2,26 +2,36 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { FastifyPluginAsync } from "fastify";
 import { PDFDocument } from "pdf-lib";
 import sharp, { type FormatEnum } from "sharp";
+import { resolvePython } from "../lib/python.js";
 import { recordUsage } from "./usage.js";
 
 const execFileAsync = promisify(execFile);
-const DOC_SCRIPT = path.resolve(process.cwd(), "scripts", "doc_convert.py");
+const BACKEND_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const DOC_SCRIPT = path.join(BACKEND_DIR, "scripts", "doc_convert.py");
+const PYTHON = resolvePython(import.meta.url);
 
 const SUPPORTED_IMAGE_FORMATS = new Set(["png", "jpg", "jpeg", "webp", "avif", "gif", "tiff"]);
-const SUPPORTED_DOC_FORMATS = new Set(["pdf", "docx", "xlsx", "csv", "txt"]);
+const SUPPORTED_DOC_FORMATS = new Set(["pdf", "docx", "pptx", "xlsx", "csv", "txt"]);
 const SUPPORTED_OUTPUT_FORMATS = new Set([...SUPPORTED_IMAGE_FORMATS, ...SUPPORTED_DOC_FORMATS]);
 
 const MIME_MAP: Record<string, string> = {
   pdf: "application/pdf",
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   csv: "text/csv; charset=utf-8",
   txt: "text/plain; charset=utf-8",
 };
+
+function contentDispositionHeader(filename: string): string {
+  const asciiFallback = filename.replace(/[^\x20-\x7E]/g, "_").replace(/"/g, "");
+  return `attachment; filename="${asciiFallback || "converted"}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+}
 
 interface ParsedFile {
   filename: string;
@@ -140,7 +150,7 @@ export const convertRoutes: FastifyPluginAsync = async (app) => {
     try {
       const firstFile = files[0]!;
       const srcExt = path.extname(firstFile.filename).replace(".", "").toLowerCase();
-      const baseName = firstFile.filename.replace(/\.[^.]+$/, "") || "converted";
+      const baseName = path.basename(firstFile.filename).replace(/\.[^.]+$/, "") || "converted";
       const outName = `${baseName}.${targetFormat}`;
 
       if (
@@ -148,17 +158,20 @@ export const convertRoutes: FastifyPluginAsync = async (app) => {
         (SUPPORTED_DOC_FORMATS.has(targetFormat) && targetFormat !== "pdf")
       ) {
         const dir = await mkdtemp(path.join(tmpdir(), "notiva-doc-"));
-        const inPath = path.join(dir, firstFile.filename || `input.${srcExt || "pdf"}`);
+        const safeFilename = path.basename(firstFile.filename || `input.${srcExt || "pdf"}`).replace(/[\\/\0]/g, "_");
+        const inPath = path.join(dir, safeFilename);
         const outPath = path.join(dir, outName);
         try {
           await writeFile(inPath, firstFile.data);
-          await execFileAsync("python", [DOC_SCRIPT, inPath, outPath, targetFormat], {
+          const startedAt = Date.now();
+          const { stderr } = await execFileAsync(PYTHON, [DOC_SCRIPT, inPath, outPath, targetFormat], {
             timeout: 120000,
           });
+          app.log.info({ durationMs: Date.now() - startedAt, pythonStderr: stderr.trim() }, "Document conversion completed");
           const outBuf = await readFile(outPath);
           return reply
             .header("Content-Type", MIME_MAP[targetFormat] ?? "application/octet-stream")
-            .header("Content-Disposition", `attachment; filename="${outName}"`)
+            .header("Content-Disposition", contentDispositionHeader(outName))
             .send(outBuf);
         } finally {
           await rm(dir, { recursive: true, force: true });
@@ -201,7 +214,7 @@ export const convertRoutes: FastifyPluginAsync = async (app) => {
         const pdfBytes = await pdfDoc.save();
         return reply
           .header("Content-Type", "application/pdf")
-          .header("Content-Disposition", `attachment; filename="${outName}"`)
+          .header("Content-Disposition", contentDispositionHeader(outName))
           .send(Buffer.from(pdfBytes));
       }
 
@@ -212,12 +225,20 @@ export const convertRoutes: FastifyPluginAsync = async (app) => {
 
       return reply
         .header("Content-Type", `image/${sharpFormat}`)
-        .header("Content-Disposition", `attachment; filename="${outName}"`)
+        .header("Content-Disposition", contentDispositionHeader(outName))
         .send(converted);
     } catch (err) {
-      app.log.error(err, "Conversion failed");
-      return reply.status(422).send({
-        error: "Could not convert this file. Please upload a valid image (PNG, JPG, WEBP, GIF, AVIF, TIFF).",
+      const details = err as Error & { stderr?: string; code?: string };
+      app.log.error({ err, pythonStderr: details.stderr?.trim() }, "Conversion failed");
+      const message = `${details.message ?? ""}\n${details.stderr ?? ""}`;
+      const unavailable = details.code === "ENOENT" || /No module named|can't open file/i.test(message);
+      const timedOut = /timed out|SIGTERM|killed/i.test(message);
+      return reply.status(unavailable ? 503 : timedOut ? 504 : 422).send({
+        error: unavailable
+          ? "Document conversion is not installed on this server. Install backend/requirements.txt and restart the backend."
+          : timedOut
+            ? "Document conversion took too long. Try a smaller file or fewer pages."
+            : "Could not convert this file. Check that it is a valid, unlocked document and try again.",
       });
     }
   });

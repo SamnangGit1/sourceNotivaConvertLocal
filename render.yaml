@@ -16,4 +16,4 @@ services:
       - key: PYTHON
         value: backend/.venv/bin/python
       - key: CORS_ORIGIN
-        value: https://snamjanotivaconvert.vercel.app
+        value: https://snamjanotivaconvert.vercel.app,http://localhost:3000

@@ -5,10 +5,10 @@ config();
 
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
-  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+  PORT: z.coerce.number().int().min(1).max(65535).default(3001),
   HOST: z.string().default("0.0.0.0"),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
-  CORS_ORIGIN: z.string().default("http://localhost:5173"),
+  CORS_ORIGIN: z.string().default("http://localhost:3000,https://snamjanotivaconvert.vercel.app"),
   DATABASE_URL: z.string().url().optional(),
   DIRECT_URL: z.string().url().optional(),
   TELEGRAM_BOT_TOKEN: z.string().min(1).optional(),
